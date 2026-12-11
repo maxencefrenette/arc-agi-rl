@@ -1,0 +1,8 @@
+[tools]
+python = "3.12.14"
+uv = "0.13.9"
+
+[tasks.eval]
+env.TINKER_CREDENTIAL_CMD = "printenv TINKER_API_KEY"
+description = "Evaluate Inkling-2-Mini on ARC-AGI-2"
+run = "uv run --locked python src/eval.py"
