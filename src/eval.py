@@ -84,7 +84,7 @@ async def main():
             writer = csv.writer(stream, lineterminator="\n")
             writer.writerow(["task_id", "correct_grids", "total_grids", "solved"])
         client = await tinker.ServiceClient().create_sampling_client(base_model=MODEL)
-        semaphore = asyncio.Semaphore(16)
+        semaphore = asyncio.Semaphore(32)
         jobs = [score_task(path, client, renderer, params, semaphore) for path in paths]
         solved = 0
         for job in asyncio.as_completed(jobs):
