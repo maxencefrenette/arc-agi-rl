@@ -79,19 +79,22 @@ async def evaluate(container, paths, checkpoint, output, max_total_tokens=enviro
         else:
             client = await service.create_sampling_client(base_model=environment.MODEL)
 
+        semaphore = asyncio.Semaphore(environment.CONCURRENT_EPISODES)
+
         async def predict(task_id, examples, test_inputs):
             def trace(event, **fields):
                 record(event, task_id=task_id, **fields)
 
-            trace("episode_start", examples=examples, test_inputs=test_inputs)
-            try:
-                prediction = await rollout(container, client, renderer, params, examples, test_inputs,
-                                           max_total_tokens, trace)
-            except Exception as exc:
-                trace("error", error=repr(exc))
-                raise
-            trace("episode_end", prediction=prediction)
-            return prediction
+            async with semaphore:
+                trace("episode_start", examples=examples, test_inputs=test_inputs)
+                try:
+                    prediction = await rollout(container, client, renderer, params, examples, test_inputs,
+                                               max_total_tokens, trace)
+                except Exception as exc:
+                    trace("error", error=repr(exc))
+                    raise
+                trace("episode_end", prediction=prediction)
+                return prediction
 
         jobs = [score_task(path, predict) for path in paths]
         solved = 0
