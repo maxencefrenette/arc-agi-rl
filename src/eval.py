@@ -13,7 +13,7 @@ from tml_renderers.tinker import token_spans_to_tinker_model_input
 
 from dataset import load_splits
 
-MODEL = "thinkingmachines/Inkling-2-Mini"
+MODEL = "thinkingmachines/Inkling-2-Mini:peft:65536:free"
 
 
 async def predict(client, renderer, params, examples, test_input, semaphore):
