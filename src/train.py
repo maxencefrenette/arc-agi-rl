@@ -17,9 +17,9 @@ from eval import evaluate
 from rollout import rollout, sampling_setup
 
 # Distinct training tasks per optimizer batch.
-BATCH_SIZE = 4
+BATCH_SIZE = 128
 # Independent episodes per task for the group-relative reward baseline.
-GROUP_SIZE = 4
+GROUP_SIZE = 16
 # Rank of the trainable LoRA adapters.
 LORA_RANK = 16
 # Adam step size for the importance-sampling objective.
@@ -81,7 +81,6 @@ async def main():
     adam = tinker.AdamParams(learning_rate=LEARNING_RATE, beta1=ADAM_BETA1,
                              beta2=ADAM_BETA2, eps=ADAM_EPS)
     rng = random.Random(SEED)
-    semaphore = asyncio.Semaphore(environment.CONCURRENT_EPISODES)
     step = 0
     run_dir = Path(__file__).resolve().parents[1] / "results" / f"train-{uuid4().hex[:8]}"
     run_dir.mkdir(parents=True)
@@ -98,13 +97,12 @@ async def main():
 
                 async def episode(task, seed):
                     turns = []
-                    async with semaphore:
-                        prediction = await rollout(
-                            sampler, renderer, params.model_copy(update={"seed": seed}),
-                            task["train"], [case["input"] for case in task["test"]],
-                            environment.MAX_TOTAL_TOKENS,
-                            lambda *args, **kwargs: None, turns,
-                        )
+                    prediction = await rollout(
+                        sampler, renderer, params.model_copy(update={"seed": seed}),
+                        task["train"], [case["input"] for case in task["test"]],
+                        environment.MAX_TOTAL_TOKENS,
+                        lambda *args, **kwargs: None, turns,
+                    )
                     expected = [case["output"] for case in task["test"]]
                     return float(bool(expected) and prediction == expected), turns
 

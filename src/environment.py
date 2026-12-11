@@ -8,8 +8,6 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-# Maximum episodes evaluated concurrently.
-CONCURRENT_EPISODES = 32
 # Free-tier Tinker model used for ARC predictions.
 MODEL = "thinkingmachines/Inkling-2-Mini:peft:65536:free"
 # Total prompt and generated tokens per task across root and child calls.
