@@ -32,12 +32,17 @@ def main():
     puzzle = json.loads(input())
     text_limit = puzzle["text_limit"]
 
-    def submit(grid):
+    def checked_grid(grid):
         array = np.asarray(grid)
         if (array.ndim != 2 or not all(1 <= n <= 30 for n in array.shape)
                 or array.dtype.kind not in "iu" or array.min() < 0 or array.max() > 9):
             raise ValueError("submit expects a rectangular 1–30 by 1–30 grid of integers 0–9")
-        send({"submit": array.tolist()})
+        return array.tolist()
+
+    def submit(outputs):
+        if not isinstance(outputs, (list, tuple)) or len(outputs) != len(puzzle["test_inputs"]):
+            raise ValueError("submit expects one output grid per test input, in order")
+        send({"submit": [checked_grid(grid) for grid in outputs]})
         os._exit(0)  # The submission was flushed; no further cell code should run.
 
     def rlm(prompt):
@@ -50,7 +55,7 @@ def main():
         "np": np,
         "train": [{key: np.array(example[key]) for key in ("input", "output")}
                   for example in puzzle["examples"]],
-        "test_input": np.array(puzzle["test_input"]),
+        "test_inputs": [np.array(grid) for grid in puzzle["test_inputs"]],
     }
     if puzzle["root"]:
         namespace.update(submit=submit, rlm=rlm)

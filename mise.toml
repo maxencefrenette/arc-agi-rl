@@ -6,3 +6,8 @@ uv = "0.13.9"
 env.TINKER_CREDENTIAL_CMD = "printenv TINKER_API_KEY"
 description = "Evaluate Inkling-2-Mini on ARC-AGI-2"
 run = "uv run --locked python src/eval.py"
+
+[tasks.train]
+env.TINKER_CREDENTIAL_CMD = "printenv TINKER_API_KEY"
+description = "Train Inkling-2-Mini on ARC-AGI-2"
+run = "uv run --locked python src/train.py"

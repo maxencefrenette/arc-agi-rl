@@ -8,11 +8,11 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-# Maximum grid episodes evaluated concurrently.
+# Maximum episodes evaluated concurrently.
 CONCURRENT_EPISODES = 32
 # Free-tier Tinker model used for ARC predictions.
 MODEL = "thinkingmachines/Inkling-2-Mini:peft:65536:free"
-# Total prompt and generated tokens per grid across root and child calls.
+# Total prompt and generated tokens per task across root and child calls.
 MAX_TOTAL_TOKENS = 65_536
 # Maximum combined prompt and reply length in a single model call.
 CONTEXT_WINDOW_TOKENS = 65_536
@@ -34,12 +34,12 @@ PYTHON = {"type": "function", "function": {
 }}
 WORKSPACE = (
     "Use the python tool to explore an ARC puzzle. np is NumPy. train is a list of "
-    "dicts with 'input' and 'output' arrays. test_input is the new input array. "
+    "dicts with 'input' and 'output' arrays. test_inputs is the ordered list of all test input arrays. "
     "Variables persist between IPython cells. The last expression displays its value. "
 )
 ROOT = (
-    "Infer the transformation, then call submit(grid) in Python with your predicted "
-    "integer grid. You may call rlm(question) in Python "
+    "Infer the transformation, then call submit(outputs) in Python with a list containing one predicted "
+    "integer grid per test input, in order. You may call rlm(question) in Python "
     "to consult a child with a fresh workspace containing the same initial arrays. "
     "It returns a string; print it to read it."
 )
@@ -65,7 +65,7 @@ async def read_event(process):
 
 
 @asynccontextmanager
-async def kernel(name, examples, test_input, root):
+async def kernel(name, examples, test_inputs, root):
     if root:
         command = [
             "docker", "run", "--rm", "-i", "--name", name, "--network=none",
@@ -78,7 +78,7 @@ async def kernel(name, examples, test_input, root):
         *command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
     )
     try:
-        await write(process, {"examples": examples, "test_input": test_input, "root": root,
+        await write(process, {"examples": examples, "test_inputs": test_inputs, "root": root,
                               "text_limit": TEXT_LIMIT})
         async with asyncio.timeout(120):
             if await read_event(process) != {"ready": True}:
@@ -115,12 +115,12 @@ async def execute(process, function, ask_child):
         await write(process, await ask_child(event["rlm"]))
 
 
-async def solve(sample, examples, test_input, trace=lambda *args, **kwargs: None):
+async def solve(sample, examples, test_inputs, trace=lambda *args, **kwargs: None):
     name = f"arc-kernel-{uuid.uuid4().hex}"
-    return await run_agent(name, sample, examples, test_input, question=None, trace=trace)
+    return await run_agent(name, sample, examples, test_inputs, question=None, trace=trace)
 
 
-async def run_agent(name, sample, examples, test_input, question, trace):
+async def run_agent(name, sample, examples, test_inputs, question, trace):
     root = question is None
     history = [{"role": "system", "content": WORKSPACE + (ROOT if root else LEAF)},
                {"role": "user", "content": "Solve the puzzle." if root else question}]
@@ -128,11 +128,11 @@ async def run_agent(name, sample, examples, test_input, question, trace):
         if not root:
             return "Only the parent can delegate."
         trace("child_question", question=prompt)
-        answer = await run_agent(name, sample, examples, test_input, question=prompt, trace=trace)
+        answer = await run_agent(name, sample, examples, test_inputs, question=prompt, trace=trace)
         trace("child_answer", answer=answer)
         return answer
 
-    async with kernel(name, examples, test_input, root) as process:
+    async with kernel(name, examples, test_inputs, root) as process:
         while True:
             message = await sample(history, [PYTHON])
             history.append(message)
@@ -140,7 +140,7 @@ async def run_agent(name, sample, examples, test_input, question, trace):
             if not calls:
                 if not root:
                     return message.get("content") or ""
-                history.append({"role": "user", "content": "Call submit(grid) inside python."})
+                history.append({"role": "user", "content": "Call submit(outputs) inside python."})
                 continue
             for call in calls:
                 try:

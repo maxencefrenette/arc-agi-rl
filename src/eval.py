@@ -1,4 +1,4 @@
-"""Score one Inkling-2-Mini prediction per ARC-AGI-2 test input."""
+"""Score one Inkling-2-Mini submission per ARC-AGI-2 task."""
 
 import argparse
 import asyncio
@@ -10,52 +10,17 @@ from pathlib import Path
 from uuid import uuid4
 
 import tinker
-from tml_renderers import chat, renderers
-from tml_renderers.tinker import token_spans_to_tinker_model_input
 
 import environment
 from dataset import load_splits
-
-class TokenBudgetExhausted(Exception):
-    pass
-
-
-async def sample(client, renderer, params, messages, tools, remaining, trace):
-    conversation = chat.MessageList.from_openai_chat_dicts(messages, tools=tools)
-    spans, parser = renderer.render_for_completion(conversation)
-    prompt = token_spans_to_tinker_model_input(spans)
-    available = min(remaining, environment.CONTEXT_WINDOW_TOKENS) - prompt.length
-    trace("prompt", messages=messages, tools=tools, prompt_tokens=prompt.length)
-    if available <= 0:
-        raise TokenBudgetExhausted
-    params = params.model_copy(update={"max_tokens": min(params.max_tokens, available)})
-    response = await client.sample(
-        prompt=prompt, num_samples=1, sampling_params=params,
-    )
-    tokens = response.sequences[0].tokens
-    spent = prompt.length + len(tokens)
-    try:
-        parts = parser.parse_tokens(tokens)
-        replies = chat.MessageList(parts).to_openai_chat_dicts()
-        if replies:
-            reply = replies[-1]
-            trace("completion", reply=reply, completion_tokens=len(tokens))
-            reply.pop("reasoning_content", None)
-            return reply, spent
-    except ValueError:
-        pass
-    trace("unparsed_completion", tokens=tokens)
-    return {"role": "assistant", "content": ""}, spent
+from rollout import rollout, sampling_setup
 
 
 async def score_task(path, predict):
     task = json.loads(path.read_text())
-    predictions = await asyncio.gather(*(
-        predict(path.stem, i, task["train"], case["input"]) for i, case in enumerate(task["test"])
-    ))
-    # JSON serialization distinguishes integer colors from booleans and floats.
-    correct = sum(
-        json.dumps(prediction) == json.dumps(case["output"])
+    predictions = await predict(path.stem, task["train"], [case["input"] for case in task["test"]])
+    correct = 0 if predictions is None else sum(
+        prediction == case["output"]
         for prediction, case in zip(predictions, task["test"], strict=True)
     )
     total = len(task["test"])
@@ -68,7 +33,8 @@ async def main():
     parser.add_argument("--limit", type=int, help="evaluate the first N tasks by filename")
     parser.add_argument("--output", type=Path, help="write per-task scores to a new CSV file")
     parser.add_argument("--max-total-tokens", type=int, default=environment.MAX_TOTAL_TOKENS,
-                        help="prompt plus sampled tokens per test input, shared with child calls")
+                        help="prompt plus sampled tokens per task, shared with child calls")
+    parser.add_argument("--checkpoint", help="Tinker sampler path from training")
     args = parser.parse_args()
     if args.max_total_tokens < 1:
         parser.error("--max-total-tokens must be positive")
@@ -83,11 +49,11 @@ async def main():
     paths = paths[:args.limit]
 
     environment.build_kernel()
-    renderer = renderers.Inkling2(effort=environment.REASONING_EFFORT)
-    params = tinker.SamplingParams(
-        max_tokens=environment.MAX_REPLY_TOKENS, temperature=environment.TEMPERATURE,
-        seed=environment.SAMPLING_SEED, stop=renderer.stop(),
-    )
+    await evaluate(paths, args.checkpoint, args.output, args.max_total_tokens)
+
+
+async def evaluate(paths, checkpoint, output, max_total_tokens=environment.MAX_TOTAL_TOKENS):
+    renderer, params = sampling_setup()
     with ExitStack() as stack:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         run_dir = Path(__file__).resolve().parents[1] / "logs" / f"{stamp}-{uuid4().hex[:8]}"
@@ -98,37 +64,31 @@ async def main():
             log.write(json.dumps({"event": event, **fields}, ensure_ascii=False) + "\n")
             log.flush()
 
-        record("run", model=environment.MODEL, tasks=[p.stem for p in paths],
-               max_total_tokens=args.max_total_tokens)
+        record("run", model=checkpoint or environment.MODEL, tasks=[p.stem for p in paths],
+               max_total_tokens=max_total_tokens)
         print(f"Traces: {run_dir}", flush=True)
         writer = None
-        if args.output:
-            args.output.parent.mkdir(parents=True, exist_ok=True)
-            stream = stack.enter_context(args.output.open("x", newline=""))
+        if output:
+            output.parent.mkdir(parents=True, exist_ok=True)
+            stream = stack.enter_context(output.open("x", newline=""))
             writer = csv.writer(stream, lineterminator="\n")
             writer.writerow(["task_id", "correct_grids", "total_grids", "solved"])
-        client = await tinker.ServiceClient().create_sampling_client(base_model=environment.MODEL)
+        service = tinker.ServiceClient()
+        if checkpoint:
+            client = await service.create_sampling_client(model_path=checkpoint)
+        else:
+            client = await service.create_sampling_client(base_model=environment.MODEL)
         semaphore = asyncio.Semaphore(environment.CONCURRENT_EPISODES)
 
-        async def predict(task_id, input_index, examples, test_input):
-            remaining = args.max_total_tokens
-
+        async def predict(task_id, examples, test_inputs):
             def trace(event, **fields):
-                record(event, task_id=task_id, input_index=input_index, **fields)
-
-            async def sample_turn(messages, tools):
-                nonlocal remaining
-                reply, spent = await sample(client, renderer, params, messages, tools, remaining, trace)
-                remaining -= spent
-                return reply
+                record(event, task_id=task_id, **fields)
 
             async with semaphore:
-                trace("episode_start", examples=examples, test_input=test_input)
+                trace("episode_start", examples=examples, test_inputs=test_inputs)
                 try:
-                    prediction = await environment.solve(sample_turn, examples, test_input, trace)
-                except TokenBudgetExhausted:
-                    trace("budget_exhausted")
-                    prediction = None
+                    prediction = await rollout(client, renderer, params, examples, test_inputs,
+                                               max_total_tokens, trace)
                 except Exception as exc:
                     trace("error", error=repr(exc))
                     raise
@@ -144,7 +104,7 @@ async def main():
                 writer.writerow([task_id, correct, total, success])
                 stream.flush()
             solved += success
-            print(f"{task_id}  {correct}/{total} grids", flush=True)
+            print(f"{task_id}  {correct}/{total} test cases correct", flush=True)
     print(f"Task accuracy (pass@1): {solved}/{len(paths)} ({solved / len(paths):.2%})")
 
 
