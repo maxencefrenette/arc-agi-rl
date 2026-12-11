@@ -1,4 +1,4 @@
-"""ARC subset of Prime Intellect's nano-rlm: persistent Python and one level of delegation."""
+"""ARC environment with persistent Python and one level of nano-rlm-style delegation."""
 
 import asyncio
 import json
