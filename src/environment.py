@@ -5,7 +5,7 @@ import json
 import ssl
 import subprocess
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from pathlib import Path
 
 # Free-tier Tinker model used for ARC predictions.
@@ -62,35 +62,47 @@ async def read_event(process):
     return json.loads(await process.stdout.readexactly(size))
 
 
+@contextmanager
+def run_container():
+    build_kernel()
+    name = f"arc-kernel-{uuid.uuid4().hex}"
+    try:
+        subprocess.run([
+            "docker", "run", "--detach", "--init", "--name", name, "--network=none",
+            "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+            "--entrypoint", "sleep", "arc-rlm-kernel", "infinity",
+        ], check=True, stdout=subprocess.DEVNULL)
+        yield name
+    finally:
+        subprocess.run(["docker", "rm", "-f", name], check=False, stdout=subprocess.DEVNULL)
+
+
 @asynccontextmanager
 async def kernel(name, examples, test_inputs, root):
-    if root:
-        command = [
-            "docker", "run", "--rm", "-i", "--name", name, "--network=none",
-            "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
-            "--pids-limit=256", "--memory=512m", "--cpus=1", "arc-rlm-kernel",
-        ]
-    else:
-        command = ["docker", "exec", "-i", name, "python", "-Iu", "/worker.py"]
+    command = ["docker", "exec", "-i", name, "python", "-Iu", "/worker.py"]
     process = await asyncio.create_subprocess_exec(
         *command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
     )
+    worker_pid = None
     try:
         await write(process, {"examples": examples, "test_inputs": test_inputs, "root": root,
                               "text_limit": TEXT_LIMIT})
         async with asyncio.timeout(120):
-            if await read_event(process) != {"ready": True}:
-                raise RuntimeError("Kernel failed to initialize")
+            worker_pid = (await read_event(process))["ready_pid"]
         yield process
     finally:
         process.stdin.close()
         try:
             await asyncio.wait_for(process.wait(), timeout=2)
         except TimeoutError:
-            cleanup = await asyncio.create_subprocess_exec(
-                "docker", "rm", "-f", name, stdout=asyncio.subprocess.DEVNULL,
-            )
-            await cleanup.wait()
+            if worker_pid is not None:
+                cleanup = await asyncio.create_subprocess_exec(
+                    "docker", "exec", name, "sh", "-c", 'kill -9 "$1"', "sh", str(worker_pid),
+                    stdout=asyncio.subprocess.DEVNULL,
+                )
+                await cleanup.wait()
+            if process.returncode is None:
+                process.kill()
             await process.wait()
 
 
@@ -113,8 +125,7 @@ async def execute(process, function, ask_child):
         await write(process, await ask_child(event["rlm"]))
 
 
-async def solve(sample, examples, test_inputs, trace=lambda *args, **kwargs: None):
-    name = f"arc-kernel-{uuid.uuid4().hex}"
+async def solve(name, sample, examples, test_inputs, trace=lambda *args, **kwargs: None):
     return await run_agent(name, sample, examples, test_inputs, question=None, trace=trace)
 
 
@@ -130,7 +141,8 @@ async def run_agent(name, sample, examples, test_inputs, question, trace):
         trace("child_answer", answer=answer)
         return answer
 
-    async with kernel(name, examples, test_inputs, root) as process:
+    async with AsyncExitStack() as stack:
+        process = None
         while True:
             message = await sample(history, [PYTHON])
             history.append(message)
@@ -140,6 +152,8 @@ async def run_agent(name, sample, examples, test_inputs, question, trace):
                     return message.get("content") or ""
                 history.append({"role": "user", "content": "Call submit(outputs) inside python."})
                 continue
+            if process is None:
+                process = await stack.enter_async_context(kernel(name, examples, test_inputs, root))
             for call in calls:
                 try:
                     event = await execute(process, call["function"], ask_child)

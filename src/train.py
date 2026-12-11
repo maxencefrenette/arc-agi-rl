@@ -73,7 +73,6 @@ async def main():
         task = json.loads(path.read_text())
         training_tasks.append(task)
 
-    environment.build_kernel()
     renderer, params = sampling_setup()
     trainer = await tinker.ServiceClient().create_lora_training_client(
         base_model=environment.MODEL, rank=LORA_RANK, seed=SEED,
@@ -85,7 +84,7 @@ async def main():
     run_dir = Path(__file__).resolve().parents[1] / "results" / f"train-{uuid4().hex[:8]}"
     run_dir.mkdir(parents=True)
     print(f"Training results: {run_dir}", flush=True)
-    with (run_dir / "batches.csv").open("x", newline="") as metrics:
+    with environment.run_container() as container, (run_dir / "batches.csv").open("x", newline="") as metrics:
         writer = csv.writer(metrics, lineterminator="\n")
         writer.writerow(["epoch", "batch", "mean_reward", "mixed_task_fraction", "updated"])
         for epoch in range(1, EPOCHS + 1):
@@ -98,7 +97,7 @@ async def main():
                 async def episode(task, seed):
                     turns = []
                     prediction = await rollout(
-                        sampler, renderer, params.model_copy(update={"seed": seed}),
+                        container, sampler, renderer, params.model_copy(update={"seed": seed}),
                         task["train"], [case["input"] for case in task["test"]],
                         environment.MAX_TOTAL_TOKENS,
                         lambda *args, **kwargs: None, turns,
@@ -125,7 +124,7 @@ async def main():
             else:
                 checkpoint = (await trainer.save_weights_for_sampler(f"epoch-{epoch}")).path
                 print(f"Evaluating epoch {epoch}: {checkpoint}", flush=True)
-                await evaluate(splits.test, checkpoint, run_dir / f"epoch-{epoch}.csv")
+                await evaluate(container, splits.test, checkpoint, run_dir / f"epoch-{epoch}.csv")
                 continue
             break
 

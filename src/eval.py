@@ -48,11 +48,11 @@ async def main():
             parser.error(f"no task JSON files in {args.data}")
     paths = paths[:args.limit]
 
-    environment.build_kernel()
-    await evaluate(paths, args.checkpoint, args.output, args.max_total_tokens)
+    with environment.run_container() as container:
+        await evaluate(container, paths, args.checkpoint, args.output, args.max_total_tokens)
 
 
-async def evaluate(paths, checkpoint, output, max_total_tokens=environment.MAX_TOTAL_TOKENS):
+async def evaluate(container, paths, checkpoint, output, max_total_tokens=environment.MAX_TOTAL_TOKENS):
     renderer, params = sampling_setup()
     with ExitStack() as stack:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -85,7 +85,7 @@ async def evaluate(paths, checkpoint, output, max_total_tokens=environment.MAX_T
 
             trace("episode_start", examples=examples, test_inputs=test_inputs)
             try:
-                prediction = await rollout(client, renderer, params, examples, test_inputs,
+                prediction = await rollout(container, client, renderer, params, examples, test_inputs,
                                            max_total_tokens, trace)
             except Exception as exc:
                 trace("error", error=repr(exc))

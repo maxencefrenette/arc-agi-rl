@@ -51,7 +51,7 @@ async def sample(client, renderer, params, messages, tools, remaining, trace, tu
     return {"role": "assistant", "content": ""}, spent
 
 
-async def rollout(client, renderer, params, examples, test_inputs, budget, trace, turns=None):
+async def rollout(container, client, renderer, params, examples, test_inputs, budget, trace, turns=None):
     async def sample_turn(messages, tools):
         nonlocal budget
         reply, spent = await sample(client, renderer, params, messages, tools, budget, trace, turns)
@@ -59,7 +59,7 @@ async def rollout(client, renderer, params, examples, test_inputs, budget, trace
         return reply
 
     try:
-        return await environment.solve(sample_turn, examples, test_inputs, trace)
+        return await environment.solve(container, sample_turn, examples, test_inputs, trace)
     except TokenBudgetExhausted:
         trace("budget_exhausted")
         return None

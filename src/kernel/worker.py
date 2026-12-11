@@ -63,7 +63,7 @@ def main():
     config = Config()
     config.HistoryManager.enabled = False
     shell = InteractiveShell.instance(config=config, user_ns=namespace, ipython_dir="/opt/ipython")
-    send({"ready": True})
+    send({"ready_pid": os.getpid()})
     for line in sys.stdin:
         code = json.loads(line)
         output = Output(text_limit)
