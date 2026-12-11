@@ -16,9 +16,6 @@ from tml_renderers.tinker import token_spans_to_tinker_model_input
 import rlm
 from dataset import load_splits
 
-MODEL = "thinkingmachines/Inkling-2-Mini:peft:65536:free"
-
-
 class TokenBudgetExhausted(Exception):
     pass
 
@@ -27,7 +24,7 @@ async def sample(client, renderer, params, messages, tools, remaining, trace):
     conversation = chat.MessageList.from_openai_chat_dicts(messages, tools=tools)
     spans, parser = renderer.render_for_completion(conversation)
     prompt = token_spans_to_tinker_model_input(spans)
-    available = min(remaining, 65536) - prompt.length
+    available = min(remaining, rlm.CONTEXT_WINDOW_TOKENS) - prompt.length
     trace("prompt", messages=messages, tools=tools, prompt_tokens=prompt.length)
     if available <= 0:
         raise TokenBudgetExhausted
@@ -85,7 +82,7 @@ async def main():
     parser.add_argument("--limit", type=int, help="evaluate the first N tasks by filename")
     parser.add_argument("--output", type=Path, help="write per-task scores to a new CSV file")
     parser.add_argument("--harness", choices=["rlm", "direct"], default="rlm")
-    parser.add_argument("--max-total-tokens", type=int, default=65536,
+    parser.add_argument("--max-total-tokens", type=int, default=rlm.MAX_TOTAL_TOKENS,
                         help="prompt plus sampled tokens per test input, shared with child calls")
     args = parser.parse_args()
     if args.max_total_tokens < 1:
@@ -102,8 +99,11 @@ async def main():
 
     if args.harness == "rlm":
         rlm.build_kernel()
-    renderer = renderers.Inkling2(effort=0.7)
-    params = tinker.SamplingParams(max_tokens=8192, temperature=1.0, seed=0, stop=renderer.stop())
+    renderer = renderers.Inkling2(effort=rlm.REASONING_EFFORT)
+    params = tinker.SamplingParams(
+        max_tokens=rlm.MAX_REPLY_TOKENS, temperature=rlm.TEMPERATURE,
+        seed=rlm.SAMPLING_SEED, stop=renderer.stop(),
+    )
     with ExitStack() as stack:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         run_dir = Path(__file__).resolve().parents[1] / "logs" / f"{stamp}-{args.harness}-{uuid4().hex[:8]}"
@@ -114,7 +114,7 @@ async def main():
             log.write(json.dumps({"event": event, **fields}, ensure_ascii=False) + "\n")
             log.flush()
 
-        record("run", harness=args.harness, model=MODEL, tasks=[p.stem for p in paths],
+        record("run", harness=args.harness, model=rlm.MODEL, tasks=[p.stem for p in paths],
                max_total_tokens=args.max_total_tokens)
         print(f"Traces: {run_dir}", flush=True)
         writer = None
@@ -123,8 +123,8 @@ async def main():
             stream = stack.enter_context(args.output.open("x", newline=""))
             writer = csv.writer(stream, lineterminator="\n")
             writer.writerow(["task_id", "correct_grids", "total_grids", "solved"])
-        client = await tinker.ServiceClient().create_sampling_client(base_model=MODEL)
-        semaphore = asyncio.Semaphore(32)
+        client = await tinker.ServiceClient().create_sampling_client(base_model=rlm.MODEL)
+        semaphore = asyncio.Semaphore(rlm.CONCURRENT_EPISODES)
 
         async def predict(task_id, input_index, examples, test_input):
             remaining = args.max_total_tokens

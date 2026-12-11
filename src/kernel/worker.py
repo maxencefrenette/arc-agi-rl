@@ -11,9 +11,6 @@ from IPython.core.interactiveshell import InteractiveShell
 from traitlets.config import Config
 
 
-TEXT_LIMIT = 8192
-
-
 def send(message):
     payload = json.dumps(message).encode()
     stream = sys.__stdout__.buffer
@@ -22,13 +19,18 @@ def send(message):
 
 
 class Output(io.StringIO):
+    def __init__(self, limit):
+        super().__init__()
+        self.limit = limit
+
     def write(self, text):
-        super().write(text[:max(0, TEXT_LIMIT - self.tell())])
+        super().write(text[:max(0, self.limit - self.tell())])
         return len(text)
 
 
 def main():
     puzzle = json.loads(input())
+    text_limit = puzzle["text_limit"]
 
     def submit(grid):
         array = np.asarray(grid)
@@ -41,7 +43,7 @@ def main():
     def rlm(prompt):
         if not isinstance(prompt, str) or not prompt:
             raise ValueError("rlm expects a nonempty question")
-        send({"rlm": prompt[:TEXT_LIMIT]})
+        send({"rlm": prompt[:text_limit]})
         return json.loads(sys.__stdin__.readline())
 
     namespace = {
@@ -59,7 +61,7 @@ def main():
     send({"ready": True})
     for line in sys.stdin:
         code = json.loads(line)
-        output = Output()
+        output = Output(text_limit)
         with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
             shell.run_cell(code)
         send({"output": output.getvalue()})

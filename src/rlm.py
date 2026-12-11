@@ -8,6 +8,25 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+# Maximum grid episodes evaluated concurrently.
+CONCURRENT_EPISODES = 32
+# Free-tier Tinker model used for ARC predictions.
+MODEL = "thinkingmachines/Inkling-2-Mini:peft:65536:free"
+# Total prompt and generated tokens per grid across root and child calls.
+MAX_TOTAL_TOKENS = 65_536
+# Maximum combined prompt and reply length in a single model call.
+CONTEXT_WINDOW_TOKENS = 65_536
+# Maximum generated tokens in a single reply.
+MAX_REPLY_TOKENS = 8_192
+# Reasoning effort passed to the Inkling chat renderer.
+REASONING_EFFORT = 0.7
+# Temperature used when sampling model replies.
+TEMPERATURE = 1.0
+# Random seed passed to Tinker for each sample.
+SAMPLING_SEED = 0
+# Maximum characters per child question or per cell's captured output.
+TEXT_LIMIT = 8_192
+
 PYTHON = {"type": "function", "function": {
     "name": "python", "description": "Run a cell in your persistent Python workspace.",
     "parameters": {"type": "object", "properties": {"code": {"type": "string"}},
@@ -59,7 +78,8 @@ async def kernel(name, examples, test_input, root):
         *command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
     )
     try:
-        await write(process, {"examples": examples, "test_input": test_input, "root": root})
+        await write(process, {"examples": examples, "test_input": test_input, "root": root,
+                              "text_limit": TEXT_LIMIT})
         async with asyncio.timeout(120):
             if await read_event(process) != {"ready": True}:
                 raise RuntimeError("Kernel failed to initialize")
